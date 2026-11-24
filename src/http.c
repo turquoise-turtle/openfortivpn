@@ -332,8 +332,12 @@ static int http_request(struct tunnel *tunnel, const char *method,
 		ret = do_http_request(tunnel, method, uri, data,
 		                      response, response_size);
 	}
-	if (ret != 1)
-		log_debug("Error issuing %s request\n", uri);
+	if (ret != 1) {
+		// The query string can hold the SAML session id: keep it to -vv.
+		log_debug("Error issuing %.*s request\n",
+		          (int)strcspn(uri, "?"), uri);
+		log_debug_details("Request was %s\n", uri);
+	}
 
 	return ret;
 }
@@ -458,7 +462,7 @@ int auth_set_cookie(struct tunnel *tunnel, const char *line)
 				if (tunnel->cookie[11] == '\0') {
 					log_debug("Empty cookie.\n");
 				} else {
-					log_debug("Cookie: %s\n", tunnel->cookie);
+					log_debug_details("Cookie: %s\n", tunnel->cookie);
 					ret = 1; // success
 				}
 			}
@@ -713,7 +717,7 @@ int auth_log_in(struct tunnel *tunnel)
 		         required_size,
 		         uri_pattern,
 		         tunnel->config->saml_session_id);
-		log_debug("Using SAML authentication URL %s\n", uri);
+		log_debug_details("Using SAML authentication URL %s\n", uri);
 		ret = http_request(tunnel, "GET", uri, "", &res, &response_size);
 		free(uri);
 	} else if (username[0] == '\0' && tunnel->config->password[0] == '\0') {
