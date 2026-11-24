@@ -436,8 +436,9 @@ cleanup:
 			mask = 0;
 		} else {
 			int is_mask_set = 0;
-			char *tmp_position;
-			int dot_count = -1;
+			const char *addr = NULL;
+			unsigned long prefix = 0;
+			int dot_count = 0;
 
 			if (strchr(tmpstr, '/') != NULL) {
 				// 123.123.123.123/30 style
@@ -445,43 +446,50 @@ cleanup:
 				// 123.123/24 style
 
 				// break CIDR up into address and mask part
-				strcpy(tmp_ip_string, strtok_r(tmpstr, "/", &saveptr3));
-				mask = strtoul(saveptr3, NULL, 10);
-				// convert from CIDR to ipv4 mask
-				mask = 0xffffffff << (32-mask);
-
+				addr = strtok_r(tmpstr, "/", &saveptr3);
+				prefix = strtoul(saveptr3, NULL, 10);
 				is_mask_set = 1;
 			} else if (inet_aton(tmpstr, &dstaddr)) {
 				// 123.123.123.123 style
 				// 123.123.123 style
 				// 123.123 style
 
-				strcpy(tmp_ip_string, tmpstr);
-				is_mask_set = 0;
+				addr = tmpstr;
 			}
 
 			// Process Destination IP Expression
-			tmp_position = tmp_ip_string;
-			while (tmp_position != NULL) {
-				++dot_count;
-				tmp_position = strchr(++tmp_position, '.');
+			if (addr != NULL)
+				for (const char *c = addr; *c; c++)
+					if (*c == '.')
+						dot_count++;
+
+			/*
+			 * tmp_ip_string must hold the address and the ".0"
+			 * padding added below. Skip a destination that would
+			 * not fit, or that has no address at all, instead of
+			 * overflowing it or reading it uninitialised.
+			 */
+			if (addr == NULL || dot_count > 3 || prefix > 32 ||
+			    strlen(addr) + 2 * (3 - dot_count) >= sizeof(tmp_ip_string)) {
+				log_debug_details("- Destination not understood, skipped\n");
+			} else {
+				strcpy(tmp_ip_string, addr);
+				for (int i = dot_count; i < 3; i++)
+					strcat(tmp_ip_string, ".0");
+
+				if (inet_aton(tmp_ip_string, &dstaddr))
+					dest = dstaddr.s_addr;
+
+				if (!is_mask_set)
+					prefix = (dot_count + 1) * 8;
+				// CIDR to ipv4 mask (a shift by 32 is undefined)
+				mask = prefix ? 0xffffffff << (32 - prefix) : 0;
+				// convert mask to reversed byte order
+				mask = ((mask & 0xff000000) >> 24)
+				       | ((mask & 0xff0000) >> 8)
+				       | ((mask & 0xff00) << 8)
+				       | ((mask & 0xff) << 24);
 			}
-
-			for (int i = dot_count; i < 3; i++)
-				strcat(tmp_ip_string, ".0");
-
-			if (inet_aton(tmp_ip_string, &dstaddr))
-				dest = dstaddr.s_addr;
-
-			if (!is_mask_set) {
-				// convert from CIDR to ipv4 mask
-				mask = 0xffffffff << (32-((dot_count + 1) * 8));
-			}
-			// convert mask to reversed byte order
-			mask = ((mask & 0xff000000) >> 24)
-			       | ((mask & 0xff0000) >> 8)
-			       | ((mask & 0xff00) << 8)
-			       | ((mask & 0xff) << 24);
 		}
 		log_debug_details("- Destination IP Hex: %x\n", dest);
 		log_debug_details("- Destination Mask Hex: %x\n", mask);
