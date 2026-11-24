@@ -27,6 +27,7 @@
 #include <getopt.h>
 
 #include <limits.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -749,6 +750,13 @@ int main(int argc, char *argv[])
 	}
 
 	if (cfg.saml_port != 0) {
+		/*
+		 * The SAML listener writes a reply to whoever connects. A client
+		 * that has already hung up would make that write raise SIGPIPE
+		 * and kill openfortivpn; run_tunnel() ignores it, but too late.
+		 */
+		signal(SIGPIPE, SIG_IGN);
+
 		// Wait for the SAML token from the HTTP GET request
 		if (wait_for_http_request(&cfg) != 0) {
 			log_error("Failed to retrieve SAML cookie from HTTP\n");
