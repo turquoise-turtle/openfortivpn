@@ -854,15 +854,49 @@ err_socket:
 	return -1;
 }
 
+/*
+ * Logs a certificate name, one attribute per line. The certificate has not
+ * been trusted yet, so whoever answers on the gateway address chose the name:
+ * control characters, non-ASCII bytes and the RFC 2253 specials are escaped,
+ * so a value can neither break the line nor pass for another one, and long
+ * values are cut short.
+ */
+static void log_x509_name(const X509_NAME *name)
+{
+	BIO *bio = BIO_new(BIO_s_mem());
+	char *text = NULL;
+	long len;
+
+	if (bio == NULL)
+		return;
+	if (X509_NAME_print_ex(bio, name, 0, XN_FLAG_SEP_MULTILINE |
+	                       XN_FLAG_FN_SN | ASN1_STRFLGS_RFC2253) < 0
+	    || BIO_write(bio, "", 1) != 1)
+		goto end;
+
+	len = BIO_get_mem_data(bio, &text);
+	for (const char *line = text; line < text + len && *line != '\0';) {
+		size_t n = strcspn(line, "\n");
+
+		if (n > 200)
+			log_error("        %.200s...\n", line);
+		else
+			log_error("        %.*s\n", (int)n, line);
+		line += n;
+		if (*line == '\n')
+			line++;
+	}
+end:
+	BIO_free(bio);
+}
+
 static int ssl_verify_cert(struct tunnel *tunnel)
 {
 	int ret = -1;
 	unsigned char digest[SHA256LEN];
 	unsigned int len;
 	struct x509_digest *elem;
-	char digest_str[SHA256STRLEN], *subject, *issuer;
-	X509_NAME *subj;
-	char *saveptr = NULL;
+	char digest_str[SHA256STRLEN];
 
 	SSL_set_verify(tunnel->ssl_handle, SSL_VERIFY_PEER, NULL);
 
@@ -907,29 +941,15 @@ static int ssl_verify_cert(struct tunnel *tunnel)
 		goto free_cert;
 	}
 
-	subj = X509_get_subject_name(cert);
-
 	log_error("Gateway certificate validation failed, and the certificate digest is not in the local whitelist. If you trust it, rerun with:\n");
 	log_error("    --trusted-cert %s\n", digest_str);
 	log_error("or add this line to your configuration file:\n");
 	log_error("    trusted-cert = %s\n", digest_str);
 	log_error("Gateway certificate:\n");
 	log_error("    subject:\n");
-	subject = X509_NAME_oneline(subj, NULL, 0);
-	if (subject) {
-		for (char *line = strtok_r(subject, "/", &saveptr); line != NULL;
-		     line = strtok_r(NULL, "/", &saveptr))
-			log_error("        %s\n", line);
-		free(subject);
-	}
+	log_x509_name(X509_get_subject_name(cert));
 	log_error("    issuer:\n");
-	issuer = X509_NAME_oneline(X509_get_issuer_name(cert), NULL, 0);
-	if (issuer) {
-		for (char *line = strtok_r(issuer, "/", &saveptr); line != NULL;
-		     line = strtok_r(NULL, "/", &saveptr))
-			log_error("        %s\n", line);
-		free(issuer);
-	}
+	log_x509_name(X509_get_issuer_name(cert));
 	log_error("    sha256 digest:\n");
 	log_error("        %s\n", digest_str);
 
