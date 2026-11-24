@@ -28,6 +28,23 @@
 
 #include <ctype.h>
 #include <string.h>
+#include <time.h>
+
+/*
+ * How long to wait for the browser to come back with the SAML session id. A
+ * SAML sign-in with MFA easily takes more than a minute.
+ */
+#define SAML_LOGIN_TIMEOUT 300
+// How long one connection to the listener may take to send its request.
+#define SAML_REQUEST_TIMEOUT 5
+
+static time_t monotonic_seconds(void)
+{
+	struct timespec now;
+
+	clock_gettime(CLOCK_MONOTONIC, &now);
+	return now.tv_sec;
+}
 
 static void print_url(const struct vpn_config *cfg)
 {
@@ -264,19 +281,31 @@ int wait_for_http_request(struct vpn_config *config)
 		return -1;
 	}
 
-	int max_tries = 5;
 	fd_set readfds;
 	struct timeval tv;
+	time_t deadline = monotonic_seconds() + SAML_LOGIN_TIMEOUT;
+	int received = 0;
 
 	log_info("Listening for SAML login on port %u\n", config->saml_port);
 	print_url(config);
 
-	while (max_tries > 0) {
-		--max_tries;
+	/*
+	 * Wait until a valid id arrives or the deadline passes. Bad requests and
+	 * idle connections do not end the wait early: anything on this machine
+	 * can connect to the listener, so they must not be able to cut the
+	 * user's sign-in short.
+	 */
+	while (!received) {
+		time_t remaining = deadline - monotonic_seconds();
+
+		if (remaining <= 0) {
+			log_error("Timed out after %d seconds waiting for the SAML login\n",
+			          SAML_LOGIN_TIMEOUT);
+			break;
+		}
 		FD_ZERO(&readfds);
 		FD_SET(server_fd, &readfds);
-		// Wait up to ten seconds
-		tv.tv_sec = 10;
+		tv.tv_sec = remaining;
 		tv.tv_usec = 0;
 
 		int retval = select(server_fd + 1, &readfds, NULL, NULL, &tv);
@@ -284,33 +313,38 @@ int wait_for_http_request(struct vpn_config *config)
 		if (retval == -1) {
 			log_error("Failed to wait for connection: %s\n", strerror(errno));
 			break;
-		} else if (retval > 0) {
-			log_debug("Incoming HTTP connection\n");
-			new_socket = accept(server_fd,
-			                    (struct sockaddr *)&address,
-			                    (socklen_t *)&addrlen);
-			if (new_socket < 0) {
-				log_error("Failed to accept connection: %s\n",
-				          strerror(errno));
-				continue;
-			}
-		} else {
-			log_debug("Timeout listening for incoming HTTP connection reached\n");
+		} else if (retval == 0) {
 			continue;
 		}
 
-		int result = process_request(new_socket, config->saml_session_id);
+		log_debug("Incoming HTTP connection\n");
+		new_socket = accept(server_fd,
+		                    (struct sockaddr *)&address,
+		                    (socklen_t *)&addrlen);
+		if (new_socket < 0) {
+			log_error("Failed to accept connection: %s\n",
+			          strerror(errno));
+			continue;
+		}
 
+		// A client that connects and sends nothing must not stall the wait.
+		struct timeval request_timeout = { .tv_sec = SAML_REQUEST_TIMEOUT };
+
+		if (setsockopt(new_socket, SOL_SOCKET, SO_RCVTIMEO,
+		               &request_timeout, sizeof(request_timeout)))
+			log_warn("Failed to set a receive timeout: %s\n",
+			         strerror(errno));
+
+		if (process_request(new_socket, config->saml_session_id) == 0)
+			received = 1;
+		else
+			log_warn("Failed to process request\n");
 		close(new_socket);
-		if (result == 0)
-			break;
-
-		log_warn("Failed to process request\n");
 	}
 
 	close(server_fd);
 
-	if (max_tries == 0 && strlen(config->saml_session_id) == 0) {
+	if (!received) {
 		log_error("Finally failed to retrieve SAML authentication token\n");
 		return -1;
 	}

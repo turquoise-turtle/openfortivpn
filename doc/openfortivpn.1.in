@@ -89,6 +89,8 @@ To login using SAML you just have to open
 At the end of the login process, the page will be redirected to
 `http://127.0.0.1:8020/?id=<session-id>'. The actual URL to use for the login,
 including the optional realm, is printed to the terminal when the web server it started.
+The web server waits up to five minutes for that redirect; requests that do
+not carry a valid id are answered with an error and do not end the wait.
 .TP
 \fB\-\-pinentry=\fI<name>\fR
 The pinentry program to use. Allows supplying the password in a secure manner.
